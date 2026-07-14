@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neuromatch-joystick-replay"
+version = "0.1.0"
+description = "Interactive replay of the Neuromatch joystick-tracking ECoG dataset"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "dash>=3.0,<4",
+  "nibabel>=5.2",
+  "numpy>=1.26",
+  "plotly>=6.0,<7",
+  "scipy>=1.11",
+]
+
+[project.optional-dependencies]
+test = [
+  "pytest>=8",
+  "selenium>=4.20",
+]
+research = [
+  "ipykernel>=6",
+  "matplotlib>=3.8",
+  "nbclient>=0.10",
+  "nbformat>=5.10",
+]
+
+[project.scripts]
+joystick-replay = "joystick_replay.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["joystick_replay*"]
+
+[tool.setuptools.package-data]
+joystick_replay = [
+  "assets/*.css",
+  "resources/*.gii.gz",
+  "resources/*.md",
+]
+
+[tool.pytest.ini_options]
+addopts = "-ra"
+testpaths = ["tests"]
+cache_dir = "data/processed/pytest_cache"

@@ -1,0 +1,11 @@
+data/processed/
+data/raw/**/*.mat
+.pytest_cache/
+__pycache__/
+*.py[cod]
+.venv/
+geckodriver.log
+results/browser/*.png
+*.egg-info/
+.DS_Store
+.git-local/
