@@ -467,10 +467,11 @@ cells = [
         r"""
         ### How the three errors evolve over time
 
-        The faint curves are the native 25-Hz measurements. The thicker dots/lines
-        are medians in non-overlapping 10-second windows, calculated separately
-        within each tracking epoch so that no window crosses a pause. Edge/saturation
-        frames are omitted.
+        This uses the same **error-through-time + error-distribution** layout as the
+        initial ECoG exploration, now expanded to one row for each error. The time
+        traces are the native 25-Hz measurements. Thicker dots/lines are medians in
+        non-overlapping 10-second windows, calculated separately within each tracking
+        epoch so that no window crosses a pause. Edge/saturation frames are omitted.
 
         To export the figure, remove the leading `#` from the `fig.savefig(...)` line
         immediately before `plt.show()` in the code cell.
@@ -485,12 +486,16 @@ cells = [
             ('tangential error', tangential_error, 'tab:blue', True),
         ]
 
-        fig, axes = plt.subplots(3, 1, figsize=(13, 9), sharex=True)
+        fig, axes = plt.subplots(
+            3, 2, figsize=(15, 10),
+            gridspec_kw={'width_ratios': [3.4, 1]},
+        )
         window_frames = int(10 * FS_BEHAVIOR)
 
-        for ax, (label, values, color, signed) in zip(axes, error_series):
+        for row, (label, values, color, signed) in enumerate(error_series):
+            ax = axes[row, 0]
             shown = np.where(usable, values, np.nan)
-            ax.plot(time_s, shown, color=color, lw=.55, alpha=.28,
+            ax.plot(time_s, shown, color=color, lw=.6, alpha=.48,
                     label='native 25-Hz error')
 
             # Plot each epoch separately so lines do not bridge pauses.
@@ -508,14 +513,33 @@ cells = [
 
             if signed:
                 ax.axhline(0, color='black', lw=.8, ls='--')
+            else:
+                p75 = np.percentile(values[usable], 75)
+                ax.axhline(p75, color='tab:red', lw=1, ls='--',
+                           label=f'75th percentile = {p75:.2f} R')
             for start, stop in epochs:
                 ax.axvline(start / FS_BEHAVIOR, color='.75', lw=.55, ls=':')
-            ax.set(ylabel=f'{label} (R)', title=label.capitalize())
-            ax.legend(frameon=False, loc='upper right', ncol=2, fontsize=9)
+            ax.set(ylabel='error (R)', title=f'{label.capitalize()} through time',
+                   xlim=(0, n_ecog_samples / FS_ECOG))
+            ax.legend(frameon=False, loc='upper right', ncol=3, fontsize=8)
 
-        axes[-1].set(xlabel='time in the full FP recording (s)',
-                     xlim=(0, n_ecog_samples / FS_ECOG))
-        fig.suptitle('Distance and signed directional errors through time', y=.995)
+            hist_ax = axes[row, 1]
+            histogram_values = values[usable]
+            hist_ax.hist(histogram_values, bins=70, density=True,
+                         color=color, alpha=.78)
+            median = np.median(histogram_values)
+            hist_ax.axvline(median, color='black', lw=1.4,
+                            label=f'median = {median:+.2f} R')
+            if signed:
+                hist_ax.axvline(0, color='black', lw=.8, ls='--')
+            hist_ax.set(title=f'{label.capitalize()} distribution',
+                        xlabel='error (R)', ylabel='density')
+            hist_ax.legend(frameon=False, fontsize=8)
+
+        for ax in axes[:-1, 0]:
+            ax.tick_params(labelbottom=False)
+        axes[-1, 0].set_xlabel('time in the full FP recording (s)')
+        fig.suptitle('FP distance, radial, and tangential errors through time', y=.995)
         plt.tight_layout()
         # fig.savefig(PROJECT_ROOT / 'fp_errors_over_time.png', dpi=300, bbox_inches='tight')  # uncomment to save/download
         plt.show()

@@ -443,6 +443,42 @@ cells = [
         # fig.savefig(FIGURE_DIR / '04_fp_all_electrodes_conventional_bands.png', dpi=200, bbox_inches='tight')
         """
     ),
+    md(
+        r"""
+        ### The same classic bands as electrode traces
+
+        In the heatmap above, every horizontal row is one electrode. The plot below
+        shows the same values as lines instead: each thin blue line is one electrode,
+        and the thick black line is the median across all 60 electrodes. The median is
+        only a visual guide; the blue electrode signals were computed separately.
+        """
+    ),
+    code(
+        r"""
+        fig, axes = plt.subplots(
+            len(conventional_keys), 1, figsize=(15, 10),
+            sharex=True, sharey=True, constrained_layout=True,
+        )
+        time_minutes = time_25 / 60
+
+        for ax, key in zip(axes, conventional_keys):
+            values = all_band_power[key]  # shape: time x electrodes
+            ax.plot(time_minutes, values, color='tab:blue', lw=0.35, alpha=0.14)
+            ax.plot(
+                time_minutes, np.median(values, axis=1),
+                color='black', lw=1.2, label='Median across electrodes',
+            )
+            ax.axhline(0, color='0.4', lw=0.5)
+            ax.set_ylabel(BANDS[key]['label'].replace(' · ', '\n'))
+            ax.set_ylim(-4, 6)
+
+        axes[0].set_title('FP: all 60 electrode traces in the six classic bands')
+        axes[0].legend(frameon=False, loc='upper right')
+        axes[-1].set_xlabel('Time (minutes)')
+        # fig.savefig(FIGURE_DIR / '04_fp_all_electrode_traces_classic_bands.png', dpi=200, bbox_inches='tight')
+        plt.show()
+        """
+    ),
     code(
         r"""
         paper_keys = [
