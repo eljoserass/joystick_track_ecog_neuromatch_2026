@@ -76,7 +76,8 @@ cells = [
 
         PARTICIPANT = 'FP'  # participant 1 in the public dataset
         ERROR_NAMES = ('distance', 'radial', 'tangential')
-        WINDOW_S = 1
+        WINDOW_S = 1.0
+        WINDOWS_TO_TEST_S = (0.2, 0.5, 1.0, 2.0, 4.0)
         """
     ),
     md(
@@ -294,42 +295,62 @@ cells = [
     ),
     code(
         r"""
-        window_frames = int(WINDOW_S * FS_BEHAVIOR)
-        minimum_usable = int(np.ceil(.8 * window_frames))
-        epoch_windows = []
+        def summarize_window_width(window_s):
+            window_frames = int(round(window_s * FS_BEHAVIOR))
+            minimum_usable = int(np.ceil(.8 * window_frames))
+            summaries = []
 
-        for epoch_number, (start, stop) in enumerate(epochs, 1):
-            summary = {
-                'epoch': epoch_number,
-                'time': [],
-                **{name: [] for name in errors},
-                'bands': {key: [] for key in conventional_keys},
-            }
-            for left in range(int(start), int(stop) - window_frames + 1, window_frames):
-                right = left + window_frames
-                keep = usable[left:right]
-                if keep.sum() < minimum_usable:
-                    continue
-                summary['time'].append((left + right - 1) / 2 / FS_BEHAVIOR)
-                for name, values in errors.items():
-                    summary[name].append(np.median(values[left:right][keep]))
+            for epoch_number, (start, stop) in enumerate(epochs, 1):
+                summary = {
+                    'epoch': epoch_number,
+                    'time': [],
+                    **{name: [] for name in errors},
+                    'bands': {key: [] for key in conventional_keys},
+                }
+                for left in range(
+                    int(start), int(stop) - window_frames + 1, window_frames
+                ):
+                    right = left + window_frames
+                    keep = usable[left:right]
+                    if keep.sum() < minimum_usable:
+                        continue
+                    summary['time'].append((left + right - 1) / 2 / FS_BEHAVIOR)
+                    for name, values in errors.items():
+                        summary[name].append(np.median(values[left:right][keep]))
+                    for key in conventional_keys:
+                        summary['bands'][key].append(
+                            np.median(band_power[key][left:right][keep], axis=0)
+                        )
+
+                summary['time'] = np.asarray(summary['time'])
+                for name in errors:
+                    summary[name] = np.asarray(summary[name])
                 for key in conventional_keys:
-                    summary['bands'][key].append(
-                        np.median(band_power[key][left:right][keep], axis=0)
-                    )
+                    summary['bands'][key] = np.asarray(summary['bands'][key])
+                summaries.append(summary)
+            return summaries
 
-            summary['time'] = np.asarray(summary['time'])
-            for name in errors:
-                summary[name] = np.asarray(summary[name])
-            for key in conventional_keys:
-                summary['bands'][key] = np.asarray(summary['bands'][key])
-            epoch_windows.append(summary)
+        epoch_windows_by_width = {
+            width: summarize_window_width(width) for width in WINDOWS_TO_TEST_S
+        }
+        epoch_windows = epoch_windows_by_width[WINDOW_S]
+        window_frames = int(round(WINDOW_S * FS_BEHAVIOR))
 
-        print(f'Window width: {WINDOW_S} s ({window_frames} native frames)')
+        print(f'Primary window width: {WINDOW_S:g} s '
+              f'({window_frames} native frames)')
         print('Usable windows per epoch:',
               [item['distance'].size for item in epoch_windows])
         print('Total usable windows:',
               sum(item['distance'].size for item in epoch_windows))
+        print('Sensitivity-analysis widths:', WINDOWS_TO_TEST_S, 'seconds')
+        print('\nUsable windows at every tested resolution:')
+        print(f"{'width':>7} {'per epoch':>32} {'total':>7}")
+        print('-' * 50)
+        for width in WINDOWS_TO_TEST_S:
+            counts = [
+                item['distance'].size for item in epoch_windows_by_width[width]
+            ]
+            print(f'{width:6.1f}s {str(counts):>32} {sum(counts):7d}')
         """
     ),
     code(
@@ -468,11 +489,11 @@ cells = [
         N_PERMUTATIONS = 2000
         rng = np.random.default_rng(20260714)
 
-        def circular_shift_max_t(*, changes=False):
+        def circular_shift_max_t(windows, *, changes=False):
             observed_epochs = []
             permuted_epochs = []
 
-            for item in epoch_windows:
+            for item in windows:
                 x = np.concatenate(
                     [item['bands'][key] for key in conventional_keys], axis=1
                 )
@@ -497,10 +518,15 @@ cells = [
 
                     # Apply the same shift to all error types in a permutation,
                     # preserving the relationship among the three error series.
-                    shifted_y = np.stack([
-                        np.roll(y_rank, int(shift)) for shift in shifts
-                    ])
-                    epoch_permuted.append(shifted_y @ x_rank)
+                    # All circular-shift correlations at once. This FFT expression
+                    # exactly equals np.roll(y_rank, shift) @ x_rank, but makes the
+                    # multi-window sensitivity analysis much faster.
+                    all_shifts = np.fft.ifft(
+                        np.conj(np.fft.fft(y_rank))[:, None]
+                        * np.fft.fft(x_rank, axis=0),
+                        axis=0,
+                    ).real
+                    epoch_permuted.append(all_shifts[shifts])
 
                 observed_epochs.append(np.stack(epoch_observed, axis=0))
                 permuted_epochs.append(np.stack(epoch_permuted, axis=1))
@@ -525,10 +551,10 @@ cells = [
             return observed_maps, p_maps, null_maximum
 
         checked_level_r, level_p_fwer, level_null_max = circular_shift_max_t(
-            changes=False
+            epoch_windows, changes=False
         )
         checked_change_r, change_p_fwer, change_null_max = circular_shift_max_t(
-            changes=True
+            epoch_windows, changes=True
         )
         for error_name in ERROR_NAMES:
             np.testing.assert_allclose(
@@ -703,6 +729,215 @@ cells = [
     ),
     md(
         r"""
+        ## 6. Does the answer depend on the window size?
+
+        One second was a reasonable starting scale, not a known optimum. We now
+        repeat the complete analysis with predefined **0.2, 0.5, 1, 2, and 4-second
+        non-overlapping windows**. Short windows retain fast changes but are noisy
+        and highly redundant; long windows are smoother but leave fewer observations
+        per epoch and can blur brief relationships.
+
+        We do not select the largest result and then test it as though its window had
+        been chosen in advance. Instead, each permutation retains the largest
+        absolute correlation across **all five windows, three errors, six bands, and
+        60 electrodes**: 5,400 combinations for the level question and another 5,400
+        for the change question.
+        """
+    ),
+    code(
+        r"""
+        level_maps_by_width = {WINDOW_S: median_level_r}
+        change_maps_by_width = {WINDOW_S: median_change_r}
+        level_epochs_by_width = {WINDOW_S: level_by_error}
+        change_epochs_by_width = {WINDOW_S: change_by_error}
+        level_consistency_by_width = {WINDOW_S: level_consistency}
+        change_consistency_by_width = {WINDOW_S: change_consistency}
+        level_null_by_width = {WINDOW_S: level_null_max}
+        change_null_by_width = {WINDOW_S: change_null_max}
+
+        for width in WINDOWS_TO_TEST_S:
+            if width == WINDOW_S:
+                continue
+            windows = epoch_windows_by_width[width]
+            level_epochs_by_width[width] = {}
+            change_epochs_by_width[width] = {}
+            level_maps_by_width[width] = {}
+            change_maps_by_width[width] = {}
+            level_consistency_by_width[width] = {}
+            change_consistency_by_width[width] = {}
+
+            for error_name in ERROR_NAMES:
+                level_epochs = np.stack([
+                    epoch_correlations(item, error_name, changes=False)
+                    for item in windows
+                ])
+                change_epochs = np.stack([
+                    epoch_correlations(item, error_name, changes=True)
+                    for item in windows
+                ])
+                level_map = np.median(level_epochs, axis=0).reshape(shape)
+                change_map = np.median(change_epochs, axis=0).reshape(shape)
+                level_epochs_by_width[width][error_name] = level_epochs
+                change_epochs_by_width[width][error_name] = change_epochs
+                level_maps_by_width[width][error_name] = level_map
+                change_maps_by_width[width][error_name] = change_map
+                level_consistency_by_width[width][error_name] = sign_consistency(
+                    level_epochs, level_map
+                )
+                change_consistency_by_width[width][error_name] = sign_consistency(
+                    change_epochs, change_map
+                )
+
+            checked_level, _within_level_p, width_level_null = circular_shift_max_t(
+                windows, changes=False
+            )
+            checked_change, _within_change_p, width_change_null = circular_shift_max_t(
+                windows, changes=True
+            )
+            for error_name in ERROR_NAMES:
+                np.testing.assert_allclose(
+                    checked_level[error_name],
+                    level_maps_by_width[width][error_name], atol=1e-12,
+                )
+                np.testing.assert_allclose(
+                    checked_change[error_name],
+                    change_maps_by_width[width][error_name], atol=1e-12,
+                )
+            level_null_by_width[width] = width_level_null
+            change_null_by_width[width] = width_change_null
+
+        # Matching permutation rows are combined with a maximum across windows.
+        # Shifts are generated independently at each resolution, which is
+        # conservative because it weakens cross-resolution dependence.
+        global_level_null = np.max(
+            np.stack([level_null_by_width[w] for w in WINDOWS_TO_TEST_S]), axis=0
+        )
+        global_change_null = np.max(
+            np.stack([change_null_by_width[w] for w in WINDOWS_TO_TEST_S]), axis=0
+        )
+
+        def p_maps_from_global_null(maps_by_width, null_maximum):
+            output = {}
+            for width in WINDOWS_TO_TEST_S:
+                output[width] = {}
+                for error_name in ERROR_NAMES:
+                    observed = maps_by_width[width][error_name]
+                    output[width][error_name] = (
+                        1 + np.sum(
+                            null_maximum[:, None, None]
+                            >= np.abs(observed)[None, :, :],
+                            axis=0,
+                        )
+                    ) / (N_PERMUTATIONS + 1)
+            return output
+
+        global_level_p = p_maps_from_global_null(
+            level_maps_by_width, global_level_null
+        )
+        global_change_p = p_maps_from_global_null(
+            change_maps_by_width, global_change_null
+        )
+
+        level_passes = sum(
+            np.sum(global_level_p[w][name] < .05)
+            for w in WINDOWS_TO_TEST_S for name in ERROR_NAMES
+        )
+        change_passes = sum(
+            np.sum(global_change_p[w][name] < .05)
+            for w in WINDOWS_TO_TEST_S for name in ERROR_NAMES
+        )
+        total_window_tests = (
+            len(WINDOWS_TO_TEST_S) * len(ERROR_NAMES)
+            * len(conventional_keys) * channel_ids.size
+        )
+        print(f'Tested {total_window_tests:,} combinations per question.')
+        print(f'Passing global p_FWER < .05 — level: {level_passes}; '
+              f'change: {change_passes}')
+        print('Global 95% null thresholds — '
+              f'level: {np.percentile(global_level_null, 95):.3f}; '
+              f'change: {np.percentile(global_change_null, 95):.3f}')
+        """
+    ),
+    code(
+        r"""
+        # This curve is the best available effect at each resolution, not the
+        # trajectory of one fixed electrode. The corrected null threshold tells us
+        # how large that optimized envelope must be before it is persuasive.
+        fig, axes = plt.subplots(1, 2, figsize=(12, 4.5), sharey=True)
+        question_specs = [
+            ('Error level', level_maps_by_width, global_level_null),
+            ('Error change', change_maps_by_width, global_change_null),
+        ]
+        for ax, (title, maps, null_maximum) in zip(axes, question_specs):
+            for error_name in ERROR_NAMES:
+                maxima = [
+                    np.max(np.abs(maps[width][error_name]))
+                    for width in WINDOWS_TO_TEST_S
+                ]
+                ax.plot(WINDOWS_TO_TEST_S, maxima, marker='o', lw=2,
+                        label=error_name)
+            ax.axhline(
+                np.percentile(null_maximum, 95), color='black', ls='--', lw=1.3,
+                label='global 95% null threshold',
+            )
+            ax.set(xscale='log', xticks=WINDOWS_TO_TEST_S,
+                   xticklabels=[f'{w:g}' for w in WINDOWS_TO_TEST_S],
+                   xlabel='window width (s)', title=title)
+        axes[0].set_ylabel('largest absolute median epoch rho')
+        axes[1].legend(frameon=False, fontsize=8)
+        fig.suptitle('Best-looking correlation at each tested time scale')
+        plt.tight_layout()
+        plt.show()
+        """
+    ),
+    code(
+        r"""
+        def print_window_search(maps, consistencies, p_maps, title, n=12):
+            records = []
+            for width in WINDOWS_TO_TEST_S:
+                for error_name in ERROR_NAMES:
+                    values = maps[width][error_name]
+                    for flat_index in range(values.size):
+                        band_position, electrode_position = np.unravel_index(
+                            flat_index, shape
+                        )
+                        records.append((
+                            abs(values[band_position, electrode_position]),
+                            width,
+                            error_name,
+                            conventional_keys[band_position],
+                            int(channel_ids[electrode_position]),
+                            values[band_position, electrode_position],
+                            consistencies[width][error_name][
+                                band_position, electrode_position
+                            ],
+                            p_maps[width][error_name][band_position, electrode_position],
+                        ))
+            records.sort(reverse=True, key=lambda row: row[0])
+            print(title)
+            print(f"{'rank':>4} {'window':>7} {'error':<11} {'band':<12} "
+                  f"{'electrode':>9} {'rho':>8} {'sign':>7} {'p_FWER':>9}")
+            print('-' * 83)
+            for rank, record in enumerate(records[:n], 1):
+                _, width, error_name, band, electrode, rho, consistent, p_value = record
+                print(f'{rank:4d} {width:6.1f}s {error_name:<11} {band:<12} '
+                      f'{electrode:9d} {rho:+8.3f} {consistent:4d}/6 '
+                      f'{p_value:9.4f}')
+            print()
+            return records
+
+        window_level_records = print_window_search(
+            level_maps_by_width, level_consistency_by_width, global_level_p,
+            'A. Strongest error-level results after searching all windows',
+        )
+        window_change_records = print_window_search(
+            change_maps_by_width, change_consistency_by_width, global_change_p,
+            'B. Strongest error-change results after searching all windows',
+        )
+        """
+    ),
+    md(
+        r"""
         ## How to read the result
 
         - In the left column, a warm cell means power tends to be higher when the
@@ -726,6 +961,11 @@ cells = [
         - Bands overlap and gamma ranges may contain mains harmonics. A useful next
           step is therefore to test a small set of these candidates with lagged,
           movement-controlled models and then replicate them in other participants.
+
+        - The window-sensitivity curve shows whether shorter or longer summaries
+          produce larger candidates. The dashed line is the threshold after allowing
+          ourselves to search all five resolutions. A peak below that line is an
+          interesting scale to revisit, not an empirically validated optimum.
 
         Distance, radial, and tangential error are all included in the executed
         results above.
